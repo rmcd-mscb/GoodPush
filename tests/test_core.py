@@ -379,40 +379,6 @@ def test_deauth_removes_tokens(tmp_path: Path):
     del os.environ["GOODPUSH_SECRETS"]
 
 
-class StrayBrowser:
-    """approves at once, after the connections a real browser may also make."""
-    pages: list[bytes] = []
-
-    @classmethod
-    def open(cls, url):
-        import socket
-        import urllib.error
-        import urllib.request
-        from urllib.parse import parse_qs, urlparse
-        back = parse_qs(urlparse(url).query)["redirect_uri"][0]
-        u = urlparse(back)
-        assert u.hostname == "localhost" and u.port != 8765
-        idle = socket.create_connection((u.hostname, u.port))        # stays open, sends nothing
-        socket.create_connection((u.hostname, u.port)).close()
-        with pytest.raises(urllib.error.HTTPError):
-            urllib.request.urlopen(f"http://localhost:{u.port}/favicon.ico", timeout=10)
-        with urllib.request.urlopen(back + "?state=&code=abc&scope=read,activity:read_all", timeout=10) as r:
-            cls.pages.append(r.read())
-        idle.close()
-
-
-def test_strava_sign_in_gets_past_stray_connections(tmp_path: Path, monkeypatch):
-    """the app on 8765, a connection that says nothing and a favicon request don't end the sign-in."""
-    from goodpush.sync import read_secret, strava as S
-    monkeypatch.setenv("GOODPUSH_SECRETS", str(tmp_path))
-    monkeypatch.setattr(S, "_request", lambda url, data=None, **k: (
-        {"access_token": "t-" + data["code"], "refresh_token": "r", "expires_at": 9e12}, {}))
-    monkeypatch.setattr(S, "webbrowser", StrayBrowser)
-    S.authorize("1", "a" * 40)
-    assert b"connected" in StrayBrowser.pages[-1]
-    assert read_secret("strava.json")["access_token"] == "t-abc"
-
-
 def test_workout_classifier():
     from goodpush.models.workouts import classify, name_label
     ftp = 250.0

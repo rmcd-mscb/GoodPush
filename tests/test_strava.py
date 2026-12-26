@@ -1,14 +1,16 @@
-"""Strava's API client: dropped connections and a sync that breaks off (sync.strava)."""
+"""Strava's API client: dropped connections, a sync that breaks off, and the browser sign-in (sync.strava)."""
 import http.client
 import io
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pandas as pd
 import pytest
 
-from goodpush.sync import strava as S
+from goodpush.sync import read_secret, strava as S
 
 RESET = ConnectionResetError(10054, "closed by the remote host")
 UNSENT = urllib.error.URLError(RESET)
@@ -106,3 +108,46 @@ def test_a_sync_that_breaks_off_keeps_its_rides_and_goes_on_next_time(tmp_path: 
     assert S.sync(tmp_path, client=back, progress=lambda *a: None) == 2 - len(kept)
     assert [str(i) for i in back.fetched] == ["1", "2"][len(kept):]
     assert list(pd.read_csv(table, dtype=str)["id"]) == ["1", "2"]
+
+
+class Browser:
+    """Stands in for webbrowser: makes the stray connections a real one may, then brings Strava's `answer`."""
+
+    def __init__(self, answer: str):
+        self.answer, self.page = answer, b""
+
+    def open(self, url):
+        back = parse_qs(urlparse(url).query)["redirect_uri"][0]
+        at = (urlparse(back).hostname, urlparse(back).port)
+        assert at[0] == "localhost"                                  # the callback domain set at Strava
+        with socket.create_connection(at):                           # stays open, sends nothing
+            socket.create_connection(at).close()
+            with pytest.raises(urllib.error.HTTPError):
+                urllib.request.urlopen(f"http://localhost:{at[1]}/favicon.ico", timeout=10)
+            with urllib.request.urlopen(f"{back}?state=&{self.answer}", timeout=10) as r:
+                self.page = r.read()
+
+
+@pytest.fixture
+def signing_in(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("GOODPUSH_SECRETS", str(tmp_path))
+    monkeypatch.setattr(S.Redirect, "TIMEOUT_S", 10)
+    monkeypatch.setattr(S, "_request", lambda url, data=None, **k: (
+        {"access_token": "t-" + data["code"], "refresh_token": "r", "expires_at": 9e12}, {}))
+    return monkeypatch
+
+
+def test_sign_in_waits_for_stravas_answer(signing_in):
+    browser = Browser("code=abc&scope=read,activity:read_all")
+    signing_in.setattr(S, "webbrowser", browser)
+    S.authorize("1", "a" * 40)
+    assert b"connected" in browser.page
+    assert read_secret(S.SECRET_FILE)["access_token"] == "t-abc"
+
+
+def test_sign_in_refused_says_so(signing_in):
+    browser = Browser("error=access_denied")
+    signing_in.setattr(S, "webbrowser", browser)
+    with pytest.raises(RuntimeError, match="access_denied"):
+        S.authorize("1", "a" * 40)
+    assert b"failed" in browser.page and not read_secret(S.SECRET_FILE)

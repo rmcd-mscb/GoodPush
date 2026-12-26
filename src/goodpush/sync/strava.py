@@ -93,13 +93,13 @@ def _request(url, data=None, token=None, method=None):
 
 # --- auth --------------------------------------------------------------------------
 class RedirectPage(http.server.BaseHTTPRequestHandler):
-    """Answers the browser when Strava sends it back to Redirect."""
+    """What the browser gets when Strava sends it back to Redirect."""
 
     def do_GET(self):  # noqa: N802
         u = urllib.parse.urlparse(self.path)
         got = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         if u.path != Redirect.PATH or not ("code" in got or "error" in got):
-            self.send_error(404)                 # e.g. the browser asking for a favicon: keep waiting
+            self.send_error(404)                   # e.g. the browser asking for a favicon: keep waiting
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -107,29 +107,29 @@ class RedirectPage(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"<h3>goodpush: Strava connected - you can close this tab.</h3>" if "code" in got
                          else b"<h3>goodpush: authorization failed.</h3>")
         self.server.got = got
-        self.server.done.set()
+        self.server.answered.set()
 
     def log_message(self, *a):
         pass
 
 
 class Redirect(http.server.ThreadingHTTPServer):
-    """Where Strava sends the browser after you approve: any free port on localhost (the app may have 8765; on Windows
-    both could listen there, and the app then answered "not found"). It waits until a request brings Strava's answer:
-    browsers also open connections they send nothing on."""
+    """Where Strava sends the browser after you approve: a free port on localhost (Strava checks only the domain, and
+    the app usually has 8765). It waits for the request with Strava's answer; browsers also open connections they
+    send nothing on, so each one gets its own thread."""
     PATH = "/exchange"
     TIMEOUT_S = 300
 
     def __init__(self):
         super().__init__(("localhost", 0), RedirectPage)
         self.got: dict[str, str] = {}
-        self.done = threading.Event()
+        self.answered = threading.Event()
         self.url = f"http://localhost:{self.server_port}{self.PATH}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def wait(self) -> dict[str, str]:
         """Strava's answer ("code" and "scope", or "error"); empty when none came in time."""
-        self.done.wait(self.TIMEOUT_S)
+        self.answered.wait(self.TIMEOUT_S)
         self.shutdown()
         self.server_close()
         return self.got
