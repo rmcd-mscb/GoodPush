@@ -11,7 +11,7 @@ from ..models import markers
 from ..models.illness import find_notes
 from ..models.intervals import IntervalLog
 from .load import RampRange, VolumeRamp
-from .readiness import Plateau, Slump, readiness, sustained
+from .readiness import Plateau, Slump, SlumpCause, readiness, sustained
 from .scheduler import DEFAULT_PLAN, Scheduler
 from .scoring import SessionScorer
 from .season import Season
@@ -114,9 +114,20 @@ class Planner:
                       markers=markers.status(d, learned) if learned else None,
                       markers_learned=bool(learned and not learned.get("fallback")))
         week = season.day_table(pd.DatetimeIndex([today - pd.Timedelta(days=1), today]))["recovery"] if season else None
-        slump = Slump(d, Slump.fitness_of(self.states()), state.planned_hours(today))
+        sick = [k for k, v in (state.get("overrides") or {}).items() if v == "sick"]
+        cause = SlumpCause(d, state.get("slump_answers"), self.clear_efforts(acts), sick)
+        slump = Slump(d, Slump.fitness_of(self.states()), state.planned_hours(today), cause)
         ready = sustained(daily, today, r, recovery_week=bool(week is not None and week.any()), slump=slump)
         return Plateau(slump, acts).apply(today, ready)
+
+    def clear_efforts(self, acts: pd.DataFrame) -> list[pd.Timestamp]:
+        """the days of all-out efforts with both power and heart rate there (models.effort_verdict)"""
+        from ..models.effort_verdict import EffortVerdict
+        try:
+            max_hr = float(((self.results() or {}).get("athlete") or {}).get("max_hr") or 0) or None
+            return EffortVerdict(self.states(), acts, max_hr).all_clear()
+        except Exception:  # noqa: BLE001 - a hint; the plan works without it
+            return []
 
     def states(self) -> pd.DataFrame | None:
         """the physiological model's daily states (physio_states.parquet), or None"""

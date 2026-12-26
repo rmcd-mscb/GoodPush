@@ -393,6 +393,89 @@ def late_bedtimes(d: pd.DataFrame, today: pd.Timestamp) -> int:
     return int(round(late.min() * 60)) if (late >= LATE_BED_H).all() else 0
 
 
+class SlumpCause:
+    """Why a slump: worn out, or riding too little (2026-12-24). Fitness slides and rides fall short of the plan either
+    way, but the answers are opposite: rest, or more time on the bike - and holding a rider who rides too little at
+    those hours keeps the slide going. Riding too little: the last RECENT_DAYS under LESS_SHARE of your usual hours, with
+    form (TSB, its week's mean) at FRESH or more. Usual: the USUAL_DAYS before that, ending RECENT_DAYS before the slump
+    began, so the slide itself doesn't lower it. Being fresh doesn't rule out being worn out - you also ride less when
+    you feel bad - so in order:
+    * your own answer ("flat" / "busy", good for ANSWER_DAYS) decides;
+    * marked sick within SICK_DAYS, not riding less, or HRV / resting HR clearly off: worn out;
+    * HRV / resting HR a little off (Slump's near sign): asked, and taken as worn out until you say - unless an all-out
+      effort of the last EFFORT_DAYS had both power and heart rate there (models.effort_verdict);
+    * else riding too little.
+    Without MIN_USUAL_DAYS of history there is no usual: worn out, the careful answer."""
+    WORN, LESS = "worn_out", "riding_less"
+    ANSWERS = {"flat": WORN, "busy": LESS}
+    RECENT_DAYS, USUAL_DAYS, MIN_USUAL_DAYS = 28, 84, 56
+    LESS_SHARE = 0.75
+    FRESH, FRESH_DAYS = 5.0, 7
+    ANSWER_DAYS, SICK_DAYS, EFFORT_DAYS = 28, 14, 14
+    FLOOR_SHARE = 0.6                 # worn out: the hours held no lower than this share of your usual
+    BUILD_SHARE = 0.75                # riding too little: the hours build from this share of it
+
+    def __init__(self, daily: pd.DataFrame, answers: dict | None = None, clear_efforts=(), sick=()):
+        """answers: {day you said it: "flat" / "busy"} (PlanState "slump_answers"); clear_efforts: days of all-out
+        efforts that went as they should; sick: days you marked sick"""
+        self.d = daily
+        self.answers = {pd.Timestamp(k): v for k, v in (answers or {}).items() if v in self.ANSWERS}
+        self.clear_efforts = [pd.Timestamp(x) for x in clear_efforts]
+        self.sick = [pd.Timestamp(x) for x in sick]
+
+    def hours_a_week(self, first: pd.Timestamp, last: pd.Timestamp) -> float:
+        h = self.d["hours"].fillna(0.0).loc[first:last] if "hours" in self.d else pd.Series(dtype=float)
+        return 7 * float(h.mean()) if len(h) else np.nan
+
+    def usual(self, since: pd.Timestamp) -> float | None:
+        """your usual hours a week before the slide into a slump that began on `since`; None without the history"""
+        last = since - pd.Timedelta(days=self.RECENT_DAYS)
+        first = max(last - pd.Timedelta(days=self.USUAL_DAYS - 1), self.d.index[0])
+        if (last - first).days + 1 < self.MIN_USUAL_DAYS:
+            return None
+        return self.hours_a_week(first, last) or None
+
+    def recent(self, day: pd.Timestamp) -> float:
+        """hours a week over the RECENT_DAYS before the morning of `day`"""
+        return self.hours_a_week(day - pd.Timedelta(days=self.RECENT_DAYS), day - pd.Timedelta(days=1))
+
+    def fresh(self, day: pd.Timestamp) -> bool:
+        if "tsb" not in self.d:
+            return False
+        return bool(self.d["tsb"].loc[day - pd.Timedelta(days=self.FRESH_DAYS - 1):day].mean() >= self.FRESH)
+
+    def answer(self, today: pd.Timestamp) -> str:
+        """what you said last, if it still counts; "" without"""
+        said = [k for k in self.answers if 0 <= (today - k).days < self.ANSWER_DAYS]
+        return self.answers[max(said)] if said else ""
+
+    @staticmethod
+    def lately(days: list, today: pd.Timestamp, within: int) -> bool:
+        return any(0 <= (today - x).days < within for x in days)
+
+    def judge(self, today: pd.Timestamp, last: pd.Timestamp, since: pd.Timestamp, off: bool, near: bool) -> dict:
+        """the cause for the slump since `since`, read on its last morning with the signs (`last`; HRV / resting HR
+        clearly `off`, or `near` it): {cause, ask, answer, usual_hours, recent_hours}"""
+        usual, recent, said = self.usual(since), self.recent(last), self.answer(today)
+        less = usual is not None and recent < self.LESS_SHARE * usual and self.fresh(last)
+        ask = False
+        if said:
+            cause = self.ANSWERS[said]
+        elif self.lately(self.sick, today, self.SICK_DAYS) or not less or off:
+            cause = self.WORN
+        elif near and not self.lately(self.clear_efforts, today, self.EFFORT_DAYS):
+            cause, ask = self.WORN, True
+        else:
+            cause = self.LESS
+        out = {"cause": cause, "ask": ask, "answer": said, "usual_hours": None if usual is None else round(usual, 1),
+               "recent_hours": round(recent, 1)}
+        if usual is not None and cause == self.WORN:
+            out["floor_hours"] = round(self.FLOOR_SHARE * usual, 2)
+        elif usual is not None:
+            out["start_hours"] = round(self.BUILD_SHARE * usual, 2)
+        return out
+
+
 class Slump:
     """A decline over weeks, not one bad morning: the plan's answer is a recovery week and no tests, not one easy day.
     Each morning four signs are read on rolling windows (all days at once):
@@ -418,6 +501,10 @@ class Slump:
     in), intervals RESTART_STEP below your level. Through the slump and the restart the hours start from what you
     rode, not the plan's starting hours, and don't grow; the long ride at most RESTART_RIDE_SHARE of your longest
     recent day (VolumeRamp hold: "hold_days").
+    That is the answer to being worn out. When you have been riding too little instead (SlumpCause), the week isn't
+    a recovery week: mostly easy riding with the restart's one RESTART_KIND session from the start, the hours building
+    back from BUILD_SHARE of your usual; tests still wait, and what the morning itself says (red, amber) still holds.
+    Either way the hours never sink with each low week: not under FLOOR_SHARE of your usual.
     A watch, short of a slump: NEEDED near signs on WATCH_MIN of the last WATCH_DAYS mornings. The hours don't grow
     for WATCH_HOLD_DAYS (no longer long ride, no push week); sessions stay as planned. The thresholds are the
     codebase's, for every rider."""
@@ -451,9 +538,12 @@ class Slump:
     WATCH_DAYS, WATCH_MIN = 7, 5      # near signs on WATCH_MIN of the last WATCH_DAYS mornings: a watch
     WATCH_HOLD_DAYS = 7               # ... the hours don't grow for this long from each such morning
 
-    def __init__(self, daily: pd.DataFrame, fitness: pd.Series | None = None, planned: pd.Series | None = None):
-        """planned: the hours the plan had on each past day (PlanState.planned_hours), the riding sign's"""
+    def __init__(self, daily: pd.DataFrame, fitness: pd.Series | None = None, planned: pd.Series | None = None,
+                 cause: SlumpCause | None = None):
+        """planned: the hours the plan had on each past day (PlanState.planned_hours), the riding sign's; cause: what
+        tells worn out from riding too little (default: from the days alone)"""
         self.d = daily
+        self.cause = cause or SlumpCause(daily)
         self.fit = fitness
         self.planned = planned
         self.short = self.frame({"sleep": self.sleep()})["sleep"]
@@ -608,6 +698,9 @@ class Slump:
         on = not lifted or ((today - last).days < self.DAYS and greens < self.LIFT_GREEN)
         run = self.on.loc[:last][::-1]
         since = run.index[(~run).to_numpy().argmax() - 1] if (~run).any() else run.index[-1]
+        why = self.cause.judge(today, last, since, bool(self.signs.at[last, "recovery"]),
+                               bool(self.near.at[last, "recovery"]))
+        less = why["cause"] == SlumpCause.LESS
         if not on:
             hold = max((end - today).days + self.TEST_HOLD_DAYS + 1, 0)
             restart = (end - today).days + self.RESTART_DAYS + 1
@@ -616,22 +709,40 @@ class Slump:
             words = [f"tests and all-out efforts wait until {(today + pd.Timedelta(days=hold)).date()}"] if hold else []
             words.append(f"until {(today + pd.Timedelta(days=restart)).date()} a gentle restart: "
                          f"{self.RESTART_QUALITY} {self.RESTART_KIND} session a week (no VO2max yet), a step below "
-                         "your level, your hours as you have been riding them and a shorter long ride")
-            return {**ready, "slump": {"on": False, "since": str(since.date()), "lifted": True, "watch": False,
+                         "your level, " + (f"your hours building back towards {self.usual_words(why)}" if less else
+                                           "your hours as you have been riding them and a shorter long ride"))
+            return {**ready, "slump": {**why, "on": False, "since": str(since.date()), "lifted": True, "watch": False,
                                        "signs": [], "test_hold_days": hold, "restart_days": restart,
-                                       "hold_days": restart},
+                                       "hold_days": 0 if less else restart},
                     "notes": ready["notes"] + ["the slump has lifted: " + "; ".join(words)]}
         signs = (self.texts(today) if self.signs.loc[today].sum() >= self.NEEDED else self.texts(today, near=True)) \
             or ["easing, but not 3 of the last 4 mornings green yet"]
+        slump = {**why, "on": True, "since": str(since.date()), "lifted": False, "watch": False, "signs": signs,
+                 "test_hold_days": self.EASY_DAYS + self.TEST_HOLD_DAYS,
+                 "restart_days": self.EASY_DAYS + self.RESTART_DAYS,
+                 "hold_days": 0 if less else self.EASY_DAYS + self.RESTART_DAYS}
+        if less:
+            note = (f"a slump since {since.date()} (" + "; ".join(signs) + "), from riding too little rather than too "
+                    f"much: {why['recent_hours']} h a week lately, {self.usual_words(why)} before. Your hours build "
+                    f"back, mostly easy with {self.RESTART_QUALITY} {self.RESTART_KIND} session a week; no tests until it lifts and a "
+                    "week after")
+            return {**ready, "notes": ready["notes"] + [note], "slump": slump}
         why = (f"a slump since {since.date()} (" + "; ".join(signs) + "): a recovery week - easy riding only, "
                "no tests until it lifts and a week after")
         status = "red" if ready.get("status") == "red" else "amber"
         return {**ready, "status": status, "reasons": ready.get("reasons", []) + [why],
                 "easy_days": max(ready.get("easy_days", 0), self.EASY_DAYS),
-                "slump": {"on": True, "since": str(since.date()), "lifted": False, "watch": False, "signs": signs,
-                          "test_hold_days": self.EASY_DAYS + self.TEST_HOLD_DAYS,
-                          "restart_days": self.EASY_DAYS + self.RESTART_DAYS,
-                          "hold_days": self.EASY_DAYS + self.RESTART_DAYS}}
+                "slump": slump}
+
+    @staticmethod
+    def usual_words(why: dict) -> str:
+        return f"{why['usual_hours']} h" if why["usual_hours"] else "your usual"
+
+    @staticmethod
+    def resting(ready: dict | None) -> bool:
+        """a slump is on and its answer is a recovery week (worn out), not riding more"""
+        s = (ready or {}).get("slump") or {}
+        return bool(s.get("on")) and s.get("cause") != SlumpCause.LESS
 
     def watched(self, today: pd.Timestamp, ready: dict) -> dict:
         """`ready` with the watch, if it's on this morning: the hours don't grow for WATCH_HOLD_DAYS, a note"""

@@ -128,6 +128,17 @@ class PlanState(dict):
                 new.update({k: old[k] for k in ("status", "manual", "ride", "compliance", "step") if k in old})
             self["planned"][key] = new
 
+    def answer_slump(self, day: str, answer: str) -> None:
+        """why you rode less in a slump: "flat" or "busy" ("": not sure). The latest counts; "" takes back those of
+        the last SlumpCause.ANSWER_DAYS"""
+        from .readiness import SlumpCause
+        said = self.setdefault("slump_answers", {})
+        since = str((pd.Timestamp(day) - pd.Timedelta(days=SlumpCause.ANSWER_DAYS)).date())
+        for k in [k for k in said if k > since]:
+            said.pop(k)
+        if answer:
+            said[day] = answer
+
     def planned_hours(self, today: pd.Timestamp) -> pd.Series:
         """the hours the plan had on each day before `today`, as it last had them (a day you didn't ride keeps its
         planned session; rest days 0): Slump's riding sign. Days the plan state doesn't remember are missing."""
@@ -689,12 +700,12 @@ class PlanState(dict):
     HELD_WHY = "lighter: your hours are held at what you have been riding (signs of overreaching)"
 
     def accept_or_propose(self, workouts: list[Workout], today: pd.Timestamp,
-                          held: Callable[[pd.Timestamp], bool] | None = None) -> tuple[list[Workout], list]:
+                          held: Callable[[pd.Timestamp], str] | None = None) -> tuple[list[Workout], list]:
         """What you accepted stays; a material difference in the next PROPOSE_DAYS becomes a proposal.
         New days, days further out, small tweaks, readiness changes, locked sessions and a test that
         is no longer due (it follows your test history) go straight in; so does a lighter session on a day `held`
-        says the hours are held (a slump or a watch: VolumeRamp.held - 2026-12-15: the cut had waited as a proposal
-        while the 4-h ride stayed). A rejected version isn't proposed again unless the plan's version moves
+        gives a reason for (the hours are held: a slump or a watch: VolumeRamp.held - 2026-12-15: the cut had waited
+        as a proposal while the 4-h ride stayed). A rejected version isn't proposed again unless the plan's version moves
         materially from it. A session you already did (`ridden`) stays as you rode it, unless you change it."""
         acc, rej = self.setdefault("accepted", {}), self.setdefault("rejected", {})
         near = today + pd.Timedelta(days=PROPOSE_DAYS - 1)
@@ -708,7 +719,7 @@ class PlanState(dict):
                 final.append(Workout.from_dict(ds, old))
                 continue
             if old is not None and held is not None and held(w.date) and w.tss() < Workout.from_dict(ds, old).tss() - 1:
-                w.adjusted = w.adjusted or self.HELD_WHY
+                w.adjusted = w.adjusted or held(w.date)
                 new = w.to_dict()
             if (old is None or own or w.locked or w.adjusted or old.get("adjusted") or w.date > near
                     or w.offset != (old.get("offset") or 0)             # your easier / harder: no need to ask

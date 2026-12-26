@@ -9,6 +9,8 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import pandas as pd
+
 from goodpush.app.diagnostics import AppLog, AppLogStream, Diagnostics
 from goodpush.config import init_project, load_project
 from goodpush.physio.model import VERSION
@@ -48,6 +50,12 @@ def test_the_report_has_versions_model_athletes_and_folders(tmp_path: Path):
     assert m["Model version (last fit)"]["value"].endswith("refits on the next update")
     assert m["Last fit's data up to"]["value"] == "2026-01-31"
     assert m["Climb review"]["value"].startswith("not yet")
+    assert m["Known all-out efforts (with heart rate)"]["value"].startswith("not yet")
+    pd.DataFrame({"date": pd.to_datetime(["2026-01-05", "2026-01-20", "2026-01-30"]), "maximal_planned_s": [0, 300, None],
+                  "maximal_s": [1300, 300, None], "maximal_w": [280.0, 310.0, None], "maximal_hr": [185.0, None, None]}
+                 ).to_parquet(proj.processed / "activities.parquet")
+    m = facts(Diagnostics(proj).report())["model"]
+    assert m["Known all-out efforts (with heart rate)"]["value"] == "2 (1), last 2026-01-20"
     # the load trend and the climb review, once an update has made them
     proj.reports.mkdir(parents=True, exist_ok=True)
     (proj.reports / "results.json").write_text(json.dumps(
@@ -70,6 +78,10 @@ def test_the_report_has_versions_model_athletes_and_folders(tmp_path: Path):
     m = facts(Diagnostics(proj).report())["model"]
     assert m["Slump (a decline over weeks)"]["value"] == ("on since 2026-12-05, 2 signs; tests and all-out efforts "
                                                          "wait 14 days, gentle restart 21 days, hours held 21 days")
+    plan["readiness"]["slump"] |= {"cause": "riding_less", "ask": False, "answer": "busy"}
+    (proj.reports / "plan" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    m = facts(Diagnostics(proj).report())["model"]
+    assert "2 signs, riding too little (your answer); tests" in m["Slump (a decline over weeks)"]["value"]
     plan["readiness"]["slump"] = {"on": False, "lifted": False, "watch": True, "since": "2026-11-30",
                                   "signs": ["HRV ...", "sleep ..."], "hold_days": 7}
     (proj.reports / "plan" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")

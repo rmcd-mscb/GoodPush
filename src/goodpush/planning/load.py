@@ -43,20 +43,22 @@ class VolumeRamp:
     `hold_until`: through a slump, its restart or a watch (readiness.Slump "hold_days") the weeks starting before it
     are held at what you rode (no growth) and the build-up after it starts from there - start_hours doesn't apply
     (2026-12-15: it had kept a falling rider's plan at the setting's hours); `ride_share` of the longest recent day
-    caps a day (the restart's shorter long ride)."""
+    caps a day (the restart's shorter long ride). `floor_hours`: a held week is never under it (a share of your usual
+    from before the slide, readiness.SlumpCause), or each low week would lower the next."""
     GROWTH = 0.10
     LOOKBACK_WEEKS = 4
     MIN_WEEK_H = 3.0         # after a break: never below this a week ...
     MIN_RIDE_H = 1.5         # ... or a day
 
     def __init__(self, daily: pd.DataFrame, today: pd.Timestamp, days: pd.DataFrame | None = None,
-                 start_hours: float = 0.0, hold_until: pd.Timestamp | None = None, ride_share: float = 1.0):
+                 start_hours: float = 0.0, hold_until: pd.Timestamp | None = None, ride_share: float = 1.0,
+                 floor_hours: float = 0.0):
         """days: the plan's day table (Season.day_table: type, recovery) - which weeks ahead are loading weeks;
         without it every week is."""
         self.start = self.monday(today)                       # this week's Monday
         self.hold_until = None if hold_until is None else pd.Timestamp(hold_until).normalize()
         if self.hold_until is not None:
-            start_hours = 0.0
+            start_hours = floor_hours
         self.growth_weeks = None
         if days is not None and len(days):
             monday = days.index - pd.to_timedelta(days.index.day_of_week, unit="D")

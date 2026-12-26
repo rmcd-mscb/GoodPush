@@ -260,9 +260,23 @@ class Diagnostics:
             v = {k: sum(h.get("verdict") == k for h in holds) for k in ("rising", "holding", "sliding")}
             facts.append(Fact("Plateau review (rising / holding / sliding)",
                               f"{v['rising']} / {v['holding']} / {v['sliding']} of {len(holds)} holds"))
+        facts.append(Fact("Known all-out efforts (with heart rate)", self.all_out_efforts()))
         facts.append(Fact("Slump (a decline over weeks)", self.slump()))
         facts.append(Fact("Plateau (fitness not rising at a held load)", self.plateau()))
         return facts
+
+    def all_out_efforts(self) -> str:
+        """how many tests, ramps and all-out steps the last analysis found (models.effort_verdict), and the latest"""
+        import pandas as pd
+
+        from ..models.effort_verdict import COLUMNS
+        try:
+            e = pd.read_parquet(self.proj.processed / "activities.parquet", columns=["date", *COLUMNS])
+        except (OSError, ValueError, KeyError):              # no analysis yet, or one from before they were read
+            return "not yet: runs with the next update"
+        e = e[e["maximal_w"].notna()]
+        last = f", last {e['date'].max():%Y-%m-%d}" if len(e) else ""
+        return f"{len(e)} ({int(e['maximal_hr'].notna().sum())})" + last
 
     def slump(self) -> str:
         """the last plan's slump (planning.readiness.Slump): on or lifted, its signs, how long tests wait and the
@@ -277,8 +291,10 @@ class Diagnostics:
         signs = f"{n} sign{'s' if n != 1 else ''}"
         if s.get("watch"):
             return f"watch since {s['since']}, {signs}; hours held {s.get('hold_days', 0)} days"
+        cause = {"worn_out": ", worn out", "riding_less": ", riding too little"}.get(s.get("cause"), "")
+        cause += " (your answer)" if s.get("answer") else " (asked)" if s.get("ask") else ""
         state = f"lifted, since {s['since']}" if s.get("lifted") else f"on since {s['since']}, {signs}"
-        return (f"{state}; tests and all-out efforts wait {s.get('test_hold_days', 0)} days, "
+        return (f"{state}{cause}; tests and all-out efforts wait {s.get('test_hold_days', 0)} days, "
                 f"gentle restart {s.get('restart_days', 0)} days, hours held {s.get('hold_days', 0)} days")
 
     def plateau(self) -> str:

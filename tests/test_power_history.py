@@ -40,7 +40,8 @@ def test_power_history_predicts_the_fresh_curve_and_forecasts_on_from_it():
     f = np.array(out["forecast"], float)
     assert np.isnan(f[:, :n - 1]).all() and np.array_equal(f[:, n - 1], pred[:, n - 1])
     assert np.allclose(f[:, n], pred[:, n - 1], rtol=1e-3)                     # no jump at today: same curve, same day
-    assert np.all(f[:, -1] > f[:, n] + 5)                                       # the plan lifts it
+    up = f[:, -1] - f[:, n]                                                      # the plan lifts it: sprints least
+    assert np.all(up > 0) and np.all(up[np.array(s) >= 60] > 5)                  # (Pmax is held, not forecast)
     assert PowerHistory(states, acts).build()["forecast"] == []                 # no forecast: none
     json.dumps(out)                                                              # plain JSON for the app
 
