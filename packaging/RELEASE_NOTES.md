@@ -1,7 +1,34 @@
-## goodpush 0.15.0
+## goodpush 0.16.0
 
 Analyse your cycling training and plan the next weeks, on your own computer, from your Strava / Garmin exports,
 the Garmin Personal API or intervals.icu.
+
+### New in 0.16.0
+
+- **A slump: worn out, or riding too little?** Fitness slides either way, but the answers are opposite, so the plan
+  now tells them apart:
+  - Worn out: easy riding, then a gentle restart, as before. Your hours no longer sink with every low week.
+  - Riding too little: your hours build back towards your usual, mostly easy, with one tempo session a week.
+
+  Today says which one it looks like. **I felt flat** or **I was busy** decides it for 4 weeks.
+- **Plateaus.** When your fitness stops rising at a steady load, the plan puts in a recovery week, then a block with a
+  different kind of hard session.
+- **An earlier warning.** Signs just short of a slump hold your weekly hours where they are for a week.
+- **How your all-out effort went.** After an FTP test, a ramp test or an all-out step from your plan, the ride's page
+  compares your power with what the model expected that day, and your peak heart rate with your max and your
+  earlier efforts. One effort is a hint, not a diagnosis.
+- **All-out steps you stop early still count**, at the length you rode. Easy riding after a short all-out step no longer
+  passes for a longer all-out effort.
+- **Power over time** on Rider: 12 durations, from 5 seconds to 2 hours. The scale fits the ones you pick.
+- **Your morning numbers and the days before.** What your HRV and resting heart rate should be after hard riding now
+  looks at each of the last 7 days, not only yesterday, and only where that predicts them better.
+- **Riding in resistance or sim mode** shows the step's target watts and colours your power against it, as in ERG.
+  Resistance now starts at 10 % (was 30 %).
+- **Fixes:**
+  - Over-unders and other formats you made easier or harder no longer stay in a slump's easy weeks.
+  - A session you rode on one computer stays as you rode it when the other one had planned that day again.
+  - Mac and Linux: background model runs start in a safer way, which could have frozen them.
+
 
 ### New in 0.15.0
 

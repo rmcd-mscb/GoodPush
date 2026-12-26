@@ -93,6 +93,21 @@ class TodayPage extends Page {
       <button data-v="sick" class="btn btn-sm join-item${ov === "sick" ? " btn-active" : ""}">Sick</button></div></div>`;
   }
 
+  // why a slump (planning.readiness.SlumpCause): what the plan takes it for, and your say in it
+  slump(d) {
+    const s = S.plan?.readiness?.slump;
+    if (d !== today() || !s?.cause || !(s.on || s.lifted)) return "";
+    const less = s.cause === "riding_less", said = s.answer || "";
+    const hours = s.usual_hours ? ` You rode ${fmt(s.recent_hours, 1)} h a week lately, ${fmt(s.usual_hours, 1)} h before.` : "";
+    const head = s.ask ? "Why have you been riding less?" : less ? "Your slump looks like riding too little" : "Your slump looks like being worn out";
+    const does = less ? "The plan builds your hours back, mostly easy, with one tempo session a week."
+      : s.on ? "The plan keeps you easy until your body is back." : "The plan starts again gently.";
+    const b = (v, name) => `<button data-v="${v}" class="btn btn-sm join-item${said === v ? " btn-active" : ""}">${name}</button>`;
+    return `<div class="card mb-4 text-sm" id="slumpcard"><b>${head}</b>${hint("Fitness slides either way, but the answers are opposite.\n• Worn out: rest first\n• Riding too little: more time on the bike\n• Your answer decides, for 4 weeks\n• Not sure: the app reads your hours, form, HRV, resting HR and all-out efforts")}
+      <p class="my-1.5 text-muted">${s.ask ? "Your hours are down and you're fresh, but your HRV or resting HR is a little off, so it could be either." : ""}${hours} ${does}</p>
+      <div class="join" id="slumpwhy">${b("flat", "I felt flat")}${b("busy", "I was busy")}${b("", "Not sure")}</div></div>`;
+  }
+
   // the verdict column: its badge and word in the verdict's colours (st: green / amber / red; none: grey), what it is
   // based on, a line of why, then the rest
   verdictColumn(st, icon, word, basis, why, rest = "") {
@@ -234,6 +249,7 @@ class TodayPage extends Page {
       <div class="mb-4.5 grid grid-cols-1 overflow-hidden rounded-box border border-line bg-surface lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">${this.verdict(d)}${this.session(d)}</div>
       ${this.strip(d)}
       ${this.testLine(d)}
+      ${this.slump(d)}
       ${this.numbers(d)}`;
   }
 
@@ -257,6 +273,7 @@ class TodayPage extends Page {
   wire() {
     $("#updatelater")?.addEventListener("click", () => { this.later.set(S.update.latest); $("#update").remove(); });
     document.querySelectorAll("[data-ride-key]").forEach((b) => b.addEventListener("click", () => rideIt(b.dataset.rideKey)));
+    if ($("#slumpwhy")) new Segmented("#slumpwhy", (b) => api.action({action: "slump_answer", value: b.dataset.v}, "Updating your plan…"));
     if ($("#feel")) new Segmented("#feel", (b) => api.action({action: "override", value: b.dataset.v}, "Adjusting today's plan…"));
   }
 }

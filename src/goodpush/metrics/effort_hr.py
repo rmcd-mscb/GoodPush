@@ -27,6 +27,9 @@ class EffortHeartRate:
     MIN_POWER_W = 50.0                     # a "best" window below this is no effort (no power, coasting)
     MAX_COAST = 0.05                       # an effort of 3 min or more with more of its seconds unpowered (descents,
     STEADY_FROM_S = 180                    # stops) is no all-out effort, whatever heart rate did
+    # a best longer than the ride's all-out step (models.all_out), the step's work taken out, averages less than this
+    # share of its own power: the step and easy riding around it, no all-out effort that long
+    REST_SHARE = 0.7
 
     @classmethod
     def table(cls, processed: Path) -> pd.DataFrame:
@@ -83,12 +86,23 @@ class EffortHeartRate:
 
     @classmethod
     def maxed(cls, efforts: pd.DataFrame, max_hr: float) -> pd.DataFrame:
-        """per ride and duration: its best effort reached your maximum heart rate then (within MARGIN) - all-out."""
+        """per ride and duration: its best effort reached your maximum heart rate then (within MARGIN) - all-out,
+        unless it is a shorter all-out step padded with easy riding (`padded`)."""
         ref = cls.max_hr_then(efforts, max_hr)
         nan = pd.Series(np.nan, index=efforts.index)
         return pd.DataFrame({d: (efforts.get(f"effort_hr_{d}", nan) >= ref - cls.MARGIN[d])
                              & ((d < cls.STEADY_FROM_S) | (efforts.get(f"effort_coast_{d}", nan) <= cls.MAX_COAST))
+                             & ~cls.padded(efforts, d)
                              for d in cls.DURATIONS}, index=efforts.index)
+
+    @classmethod
+    def padded(cls, efforts: pd.DataFrame, d: int) -> pd.Series:
+        """per ride: its best over `d` s is its shorter all-out step (all_out_s, all_out_w) and easy riding around it
+        (REST_SHARE)."""
+        if not {"all_out_s", "all_out_w", f"effort_w_{d}"} <= set(efforts.columns):
+            return pd.Series(False, index=efforts.index)
+        s, w, best = (efforts[c].astype(float) for c in ("all_out_s", "all_out_w", f"effort_w_{d}"))
+        return (s < d) & (best * d - w * s < cls.REST_SHARE * best * (d - s))
 
     MAX_HR_DAYS = 365                      # what a year of rides shows: the year around a ride
     MAX_HR_QUANTILE = 0.99                 # of the rides' highest heart rates then (a strap's spike doesn't set it)

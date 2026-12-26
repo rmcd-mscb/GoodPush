@@ -1,8 +1,8 @@
 """All-out steps ridden from the plan (planning.workouts.MAX_EFFORTS: 1, 3 or 5 min opening a key
 session, WorkoutLibrary.max_effort): where the ride's lap for that step is, and its best power over the step's
-length. `AllOutStep.add_to` puts them in the activities table at analysis (all_out_s, all_out_w), where the physio
-model's efforts (models.physio.PhysioInputs.efforts) count that best as a test - the curve's own point - instead of
-a hard ride's best that may be far below it."""
+length - or, stopped early, over what was ridden of it. `AllOutStep.add_to` puts them in the activities table at
+analysis (all_out_s, all_out_w), where the physio model's efforts (models.physio.PhysioInputs.efforts) count that best
+as a test - the curve's own point - instead of a hard ride's best that may be far below it."""
 from __future__ import annotations
 
 import numpy as np
@@ -15,8 +15,10 @@ COLUMNS = ("all_out_s", "all_out_w")
 
 
 class AllOutStep:
-    """seconds: the step's planned length; watts: the best mean power over that length inside its lap."""
+    """seconds: the step's planned length, or how long it was ridden when stopped early; watts: the best mean power over
+    that length inside its lap."""
     SLACK_S = 5          # the lap's edges: a second or two of the effort may fall into the laps around it
+    RIDDEN_SHARE = 0.7   # the effort lasts from the first to the last second at this share of the lap's median power
 
     def __init__(self, seconds: int, watts: float):
         self.seconds, self.watts = int(seconds), float(watts)
@@ -40,8 +42,12 @@ class AllOutStep:
         a = max(lap - cls.SLACK_S, 0)
         b = min(lap + int(x.get(8, 0) / 1000) + cls.SLACK_S, len(power))
         p = np.nan_to_num(np.asarray(power, float)[a:b])
-        if p.size < seconds:
+        if not p.any():
             return None
+        on = np.flatnonzero(p >= cls.RIDDEN_SHARE * np.median(p))
+        ridden = p[on[0]:on[-1] + 1]
+        if p.size < seconds or ridden.size < seconds - cls.SLACK_S:      # stopped early: its own length
+            return cls(ridden.size, float(ridden.mean()))
         c = np.r_[0.0, np.cumsum(p)]
         return cls(seconds, float(((c[seconds:] - c[:-seconds]) / seconds).max()))
 

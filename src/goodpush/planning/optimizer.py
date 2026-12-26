@@ -429,7 +429,7 @@ class SessionOptimizer:
             rows.add_rows(H[capped], np.full(capped.size, -np.inf), np.full(capped.size, 0 if status == "red" else 1))
             if status == "red":
                 rows.add_rows(T[capped], np.full(capped.size, -np.inf), RED_TSS - const[capped])
-            elif (ready.get("slump") or {}).get("on"):          # a recovery week: about half a steady week's load
+            elif Slump.resting(ready):                          # a recovery week: about half a steady week's load
                 cap = max(RED_TSS, Slump.DAY_LOAD * ctl)
                 rows.add_rows(T[capped], np.full(capped.size, -np.inf), np.maximum(cap - const[capped], 0.0))
         lag = pos[:, None] - pos[None, :] - 1                  # days between an earlier day and this morning

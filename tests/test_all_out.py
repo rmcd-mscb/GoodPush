@@ -34,6 +34,44 @@ def test_all_out_step_read_from_the_ride():
     assert AllOutStep.from_ride([x for x in laps if x[71] != 7], start, w, p) is None          # its lap missing
 
 
+def test_a_step_stopped_early_is_read_at_the_length_ridden():
+    """2026-12-22: a 5-min step given up after 3:39 was dropped. The lap ended there or ran on with easy riding."""
+    w = WL.max_effort(WL.intervals(DAY, "vo2max", 4), 300)
+    laps, start, p = ridden(w, 300.0)
+    i = next(i for i, s in enumerate(w.expanded()) if s.name.startswith(ALL_OUT_NAME))
+    a = laps[i][2] + FIT_EPOCH_OFFSET - int(start)
+    p[a + 219:a + 300] = 130.0
+    r = AllOutStep.from_ride(laps, start, w, p)                                  # the lap ran on
+    assert (r.seconds, r.watts) == (219, 300.0)
+    laps[i][8] = 224_000                                                          # the lap ended soon after
+    r = AllOutStep.from_ride(laps, start, w, p)
+    assert (r.seconds, r.watts) == (219, 300.0)
+    assert AllOutStep.from_ride(laps, start, w, np.zeros_like(p)) is None         # no power
+
+
+def test_a_step_stopped_early_is_a_test_at_its_own_length_only():
+    """the effort counts at the length ridden, if near your recent best; the 5-min best that is the effort and easy
+    riding around it isn't all-out, whatever heart rate did. A real 5-min effort in the same ride still is."""
+    s = PhysioInputs.EFFORT_S
+    best = {t: 1000.0 * (t / 5.0) ** -0.25 for t in s}
+    at_219 = 1000.0 * (219 / 5.0) ** -0.25
+    base = {"workout": "vo2max", "moving_s": 7200.0, "duration_s": 7200.0, "power_coverage": 1.0, "max_hr": 190.0}
+    rides = pd.DataFrame([{**base, "date": pd.Timestamp("2026-03-01") + pd.Timedelta(days=d), "all_out_s": step_s,
+                           "all_out_w": step_w, **{f"mmp_{t}": best[t] * 0.6 for t in s}, "mmp_300": w300,
+                           "effort_w_300": w300, "effort_hr_300": hr, "effort_coast_300": 0.0}
+                          for d, step_s, step_w, w300, hr in (
+                              (5, np.nan, np.nan, best[300], 150.0),                                      # the recent best
+                              (30, 219.0, at_219, (at_219 * 219 + 0.4 * at_219 * 81) / 300, 190.0),        # stopped early
+                              (40, 219.0, at_219, best[300], 190.0),                                      # and a real 5 min
+                              (50, 219.0, at_219 * 0.6, best[300] * 0.6, 150.0))])                         # far below
+    rides.loc[0, [f"mmp_{t}" for t in s]] = [best[t] for t in s]
+    day, dur, watts, kind = PhysioInputs.efforts(rides, np.array([5, 30, 40, 50]), 190.0)
+    k = {(int(a), float(b)): int(c) for a, b, c in zip(day, dur, kind)}
+    assert k[(30, 219.0)] == 2 and k[(30, 300.0)] == 1
+    assert k[(40, 300.0)] == 3 and (50, 219.0) not in k
+    assert watts[(day == 30) & (dur == 219)] == at_219 and np.all(np.diff(day) >= 0)
+
+
 def test_the_step_counts_as_a_test_where_it_is_the_ride_s_best():
     """the ride's best at the step's length is a test (kind 2) when it came from the step and reached the recent
     best (TEST_SHARE); a hard ride's other bests stay hard; an effort beaten later in the ride stays hard."""

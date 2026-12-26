@@ -354,6 +354,7 @@ class RidePage extends Page {
     ${a.alpha ? `<div class="legend stack"><span><i style="background:var(--s4)"></i>Alpha1</span><span><i class="dash" style="border-color:var(--muted)"></i>0.75 aerobic threshold · 0.5 second threshold</span></div><div class="${WITH_HIST}"><div id="ra1" class="${CHART_XS}"></div><div id="ra1H" class="${SIDE_HIST}"></div></div>` : ""}
     </div><aside class="selpanel">${this.hasMap(a) ? `<div id="rmap" class="${MAP} mb-3 h-70"></div>` : ""}<div id="rsel"></div></aside></div>
   </div>` : `<div class="card mt-3 text-muted">No second-by-second data for this activity yet. If it was just imported, press <b>Rebuild everything</b> on the Today page (or run <code>goodpush run</code>) so the ride file gets read.</div>`}
+  ${a.effort_verdict ? this.effortCard(a) : ""}
   ${a.ramp ? this.rampCard(a) : ""}
   ${a.lsct ? this.lsctCard(a) : ""}
   ${a.test_gain ? this.testGainCard(a) : ""}
@@ -373,6 +374,29 @@ class RidePage extends Page {
       Zones from your thresholds that day${IV.anchors ? ` (LT1 ${IV.anchors.lt1} W, CP ${IV.anchors.cp} W, MAP ${IV.anchors.map} W${IV.w_prime ? `, W′ ${fmt(IV.w_prime / 1000, 1)} kJ` : ""})` : ""}, as in your plan: threshold at CP, VO2max between CP and MAP, anaerobic above MAP.
       ${IV.w_prime ? "W′ used: the most of your W′ spent by the end of the interval (W′ balance, as in the stamina chart). " : ""}Click one to select it in the charts.</p>
     <div class="tw"><table class="table"><thead><tr><th class="n">#</th><th class="n">At</th><th class="n">Duration</th><th class="n">Avg power</th><th class="n">of CP</th><th>Zone</th><th>Steps</th>${IV.w_prime ? '<th class="n">W′ used</th>' : ""}<th class="n">Avg HR</th><th class="n">Max HR</th><th class="n" title="How far your heart rate fell in the minute after the interval, and your average power in that minute (– when the next interval came sooner)">HR drop 1 min</th><th class="n" title="How much of the way down to your steady heart rate at that recovery power your heart rate fell in the minute: comparable across recovery powers. Steady heart rate: a straight line from your resting HR to your LTHR at CP">Recovered</th></tr></thead><tbody>${eff}</tbody></table></div></div>` : ""}`;
+  }
+
+  // how a known all-out effort went (server: models.effort_verdict.EffortVerdict): power against the model's that day,
+  // peak heart rate against your maximum, and your earlier efforts of the kind
+  effortCard(a) {
+    const V = a.effort_verdict;
+    const gap = V.peak_hr != null && V.max_hr != null ? V.max_hr - V.peak_hr : null;
+    const hr = gap == null ? "" : gap > 0 ? `${fmt(gap)} below your max (${fmt(V.max_hr)})` : `at your max (${fmt(V.max_hr)})`;
+    const said = {ok: "came up as it should", low: "lower than your usual for this effort"}[V.hr] || "too little to compare with yet";
+    const held = V.ramp ? "top of the ramp" : `held ${mmss(V.s)}${V.stopped_early ? ` of ${mmss(V.planned_s)}` : ""}`;
+    const rows = (V.earlier || []).map((e) => `<tr class="click" data-href="#ride/${encodeURIComponent(e.id)}">
+      <td>${esc(niceDate(e.date, {day: "numeric", month: "short", year: "numeric"}))}</td>${V.ramp ? "" : `<td class="n">${mmss(e.s)}</td>`}
+      <td class="n">${fmt(e.w)} W</td><td class="n">${fmt(e.pct)} %</td><td class="n">${fmt(e.hr)}</td></tr>`).join("");
+    return `<h2>How your ${esc(V.name)} went${hint("Your power and your peak heart rate, read together.\n• Power: against what the model expected that day, tiredness from training included\n• Peak heart rate: against your max and your earlier efforts of the same kind\n• Stopped early: judged at the time you rode\n• One effort is a hint, not a diagnosis; your plan only uses it to tell why you're in a slump")}</h2>
+  <div class="card">
+    <p class="mt-0"><b>${esc(V.head)}.</b> ${esc(V.why)}</p>
+    <div class="tiles">
+      ${tile("Power", fmt(V.w), "W", `${held} · ${fmt(V.pct)} % of the ${fmt(V.expected_w)} W expected`)}
+      ${tile("Peak heart rate", V.peak_hr != null ? fmt(V.peak_hr) : "–", "bpm", V.peak_hr != null ? `${hr ? `${hr} · ` : ""}${said}` : "no steady heart-rate reading")}
+    </div>
+    ${rows ? `<h3 class="mt-3.5">Earlier ones</h3>
+    <div class="tw"><table class="table"><thead><tr><th>Date</th>${V.ramp ? "" : '<th class="n">Held</th>'}<th class="n">Power</th><th class="n">Of expected</th><th class="n">Peak HR</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}
+  </div>`;
   }
 
   // a ramp test ridden from the plan (server ramp_test_detail): the top, max HR, recovery, HR at your thresholds,

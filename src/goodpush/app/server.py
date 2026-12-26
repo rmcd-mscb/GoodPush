@@ -696,6 +696,7 @@ def activity_detail(proj, acts: pd.DataFrame, aid: str, res: dict) -> dict:
             out["lsct"] = lsct_detail(proj, acts, aid, out["plan"]["key"])
     from ..models.physio import TestGain
     out["test_gain"] = TestGain.load(proj.processed)["rides"].get(aid)    # what this test told the model, if one
+    out["effort_verdict"] = effort_verdict(proj, acts, aid, res)
     # DFA alpha1 if recorded: goodpush's own from the beat intervals, or alphaHRV's (alpha.extract)
     z = streamstore.read(proj.processed, aid, "alpha")
     if z:
@@ -752,6 +753,21 @@ def planned_for_ride(proj, aid: str, knots, stopped: np.ndarray) -> dict | None:
     return {"key": key, "type": p.get("type"), "title": p.get("title") or "", "result": c.get("result"),
             "linked": bool(p.get("ride")),
             "steps": [[round(a / 60, 4), round(b / 60, 4), round(lo), round(hi), int(k)] for a, b, lo, hi, k in tl]}
+
+
+def effort_verdict(proj, acts: pd.DataFrame, aid: str, res: dict) -> dict | None:
+    """How a known all-out effort went (models.effort_verdict): None for any other ride or without the physio model."""
+    from ..models.effort_verdict import EffortVerdict
+    from ..models.physio import PhysioRun
+    sid = acts["id"].astype(str).str.replace(r"\.0$", "", regex=True)
+    if "maximal_w" not in acts or not acts.loc[sid.eq(aid), "maximal_w"].notna().any():
+        return None
+    try:
+        states = pd.read_parquet(proj.processed / PhysioRun.STATES)
+    except (OSError, ValueError):
+        return None
+    max_hr = float((res.get("athlete") or {}).get("max_hr") or proj.cfg["athlete"].get("max_hr") or 0) or None
+    return EffortVerdict(states, acts, max_hr).of(aid)
 
 
 def ramp_test_detail(proj, acts: pd.DataFrame, aid: str, res: dict) -> dict | None:
@@ -2335,7 +2351,7 @@ def make_handler(proj, key: str | None, lan: bool, warm: bool = True, port: int 
                 garmin.import_browser(proj.path("garmin"), found[-1], progress=log)
                 _full_rebuild(proj, log)
             return jobs.start(f"Importing {found[-1].name}", job)
-        if a in ("override", "mark", "link", "unlink", "test_result"):
+        if a in ("override", "slump_answer", "mark", "link", "unlink", "test_result"):
             ds = body.get("date") or str(today().date())
             with PlanState.open(sp) as st:   # waits for a plan rebuild that's mid-way, then applies on top
                 if a == "override":
@@ -2344,6 +2360,11 @@ def make_handler(proj, key: str | None, lan: bool, warm: bool = True, port: int 
                         raise ValueError("value must be '', off or sick")
                     ov = st.setdefault("overrides", {})
                     ov.pop(ds, None) if not v else ov.__setitem__(ds, v)
+                elif a == "slump_answer":     # why you rode less: planning.readiness.SlumpCause
+                    v = body.get("value") or ""
+                    if v not in ("", "flat", "busy"):
+                        raise ValueError("value must be '', flat or busy")
+                    st.answer_slump(ds, v)
                 elif a == "mark":
                     st.mark(ds, body.get("value") or "")
                 elif a == "unlink":           # calendar: this ride doesn't count for this session

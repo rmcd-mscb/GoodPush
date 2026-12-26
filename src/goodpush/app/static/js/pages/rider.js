@@ -35,7 +35,9 @@ const BEST_TIP = "Your best efforts.\n• ✓ verified: heart rate shows it was 
 const BEST_S = [[15, "15 s"], [60, "1 min"], [300, "5 min"], [1200, "20 min"]];
 // the model's capacity lines, low to high, in their zone colours (INTENSITY_COL): the chart and its legend
 const PHYSIO_LINES = [["lt1", "LT1"], ["cp", "CP"], ["map", "MAP (5 min)"]].map(([k, n]) => [k, INTENSITY_COL[k], n]);
-const POWER_S = [[3600, "1 h"],[1200, "20 min"], [300, "5 min"], [60, "1 min"]];   // models.power_history.PowerHistory.DURATIONS, long to short
+// models.power_history.PowerHistory.DURATIONS, long to short
+const POWER_S = [[7200, "2 h"], [5400, "90 min"], [3600, "1 h"], [2400, "40 min"], [1200, "20 min"], [600, "10 min"], [300, "5 min"],
+  [180, "3 min"], [60, "1 min"], [30, "30 s"], [15, "15 s"], [5, "5 s"]];
 const POWER_TIP = "• Predicted (line): the most the model says you could hold this long, fresh\n• Observed (points): your best that day; most rides aren't all-out, so they sit below\n• Filled: a test or heart rate shows it was all-out\n• Clearly above the line: the model is too low\n• Dashed: the forecast, if you ride the plan\n• Click a point for its ride\n";
 const PDC_TIP = "Your best power for each duration, and what the model says you can do.\n• All-time: your best ever\n• Last 180 days: your best of the half-year\n• Model, fresh: the most you could do rested, as of its last day\n• Model, today: less the fatigue you carry\n• Model far above even your all-time best: it may be too high there\n• Click a best for its ride: a spike? Power is wrong there sets it aside";
 const PDC_TICKS = [[5, "5 s"], [15, "15 s"], [60, "1 min"], [300, "5 min"], [1200, "20 min"], [3600, "1 h"], [7200, "2 h"]];
@@ -78,7 +80,7 @@ class RiderPage extends Page {
   // power over time (models.power_history.PowerHistory, /api/power) at the durations picked (one or more, each its own cividis
   // colour): the physio model's all-out power, fresh (predicted), each ride day's best (observed: filled with a ±1 sd
   // bar where a test or heart rate shows it was all-out, else a ring as opaque as the model's odds that it was) and the
-  // plan's forecast (dashed). One y axis for all durations (whichever are on), so it holds still while you pick
+  // plan's forecast (dashed). The y axis fits the durations shown: a sprint's watts would flatten the hour's line
   power = new Lazy("/api/power", () => { if (router.route() === "rider") this.powerReady(); });
   powerS = new Pref("rider_power_s", "1200");      // the durations shown (s, comma-separated)
 
@@ -90,7 +92,7 @@ class RiderPage extends Page {
 
   powerName(s) { return POWER_S.find(([t]) => t === s)[1]; }
 
-  // cividis, fixed per duration and the same in both themes: 1 h darkest .. 1 min, the highest power, yellow
+  // cividis, fixed per duration and the same in both themes: 2 h darkest .. 5 s, the highest power, yellow
   // (starting past the darkest navy, which would vanish on a dark page)
   powerColour(s) {
     const a = 0.2, j = POWER_S.findIndex(([q]) => q === s);
@@ -108,7 +110,7 @@ class RiderPage extends Page {
     const on = this.powerSecs();
     const picks = POWER_S.map(([s, n]) => `<button data-s="${s}" class="btn join-item${on.includes(s) ? " btn-active" : ""}"><span class="${SWATCH}" style="background:${this.powerColour(s)}"></span>${n}</button>`).join("");
     return `<h2>Power over time${hint(POWER_TIP + ZOOM_HELP)} <a class="${HEAD_LINK}" href="#model">How it was tested →</a></h2>
-  <div class="card"><div class="${ROW}"><div class="join" id="powerS" title="Show one or more durations">${picks}</div>
+  <div class="card"><div class="${ROW}"><div class="join flex-wrap" id="powerS" title="Show one or more durations">${picks}</div>
     <div class="legend"><span><i class="bg-ink2"></i>Predicted</span><span><i class="dash border-ink2"></i>Forecast</span><span><i class="dot bg-ink2"></i>Observed, all-out</span><span><i class="dot border-[1.5px] border-ink2 bg-transparent"></i>Observed</span></div>
     <span class="flex-1"></span><div class="join" id="powerRange"><button class="btn join-item" data-d="90">3 m</button><button data-d="365" class="btn join-item btn-active">1 y</button><button class="btn join-item" data-d="0">All</button></div></div>
     <div id="powerChart" class="chart"></div></div>`;
@@ -149,7 +151,6 @@ class RiderPage extends Page {
       dots.push({kind: "dots", r: 3, hollow: true, alpha: p.alpha, y: p.ring, color: c, name: `Observed, ${name}`, fmt: W},
         {kind: "dots", r: 3, lo: p.lo, hi: p.hi, y: p.sure, color: c, name: `Observed, ${name}`, tipName: `Observed, ${name}, all-out`, fmt: W});
     });
-    const yExtra = P.s.flatMap((_, j) => [P.predicted[j], P.forecast[j] || [], pts[j].ring, pts[j].sure]);   // every duration
     const tipNote = (x) => {          // each effort that day: share of predicted, its kind, the model's odds it was all-out
       const d = dayAt(x);
       const rows = on.map(([s, j]) => {
@@ -166,7 +167,7 @@ class RiderPage extends Page {
       const d = dayAt(x);
       for (const [, j] of on) { const q = pts[j].effort.get(d), id = q == null ? null : P.observed[j].id[q]; if (id) { location.hash = "#ride/" + encodeURIComponent(id); return; } }
     };
-    EChart.draw("powerChart", {x: P.date, xType: "date", yFmt: (v) => v + " W", group: "power", scrollbar: true, yExtra,
+    EChart.draw("powerChart", {x: P.date, xType: "date", yFmt: (v) => v + " W", group: "power", scrollbar: true,
       vline: P.forecast.length ? ms(P.today) : null, planFrom: ms(P.today), series: lines.concat(dots), tipNote, onPick});
   }
 

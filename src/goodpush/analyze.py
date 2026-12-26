@@ -431,6 +431,11 @@ def analyse(proj: Project, progress=print) -> dict:
         acts = AllOutStep.add_to(proj, acts, progress)
     except Exception as e:  # noqa: BLE001 - the analysis works without them
         progress(f"all-out steps skipped: {e}")
+    try:                                             # every known all-out effort (tests, ramps, steps): how it went
+        from .models.effort_verdict import MaximalEffort
+        acts = MaximalEffort.add_to(proj, acts, progress)
+    except Exception as e:  # noqa: BLE001 - the analysis works without them
+        progress(f"known all-out efforts skipped: {e}")
     if "effort_hr_60" in acts:                       # merged first thing (PowerCheck)
         from .metrics.effort_hr import EffortHeartRate
         mx = EffortHeartRate.maxed(acts, info["max_hr"]).sum()

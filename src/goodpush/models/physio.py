@@ -278,7 +278,7 @@ class PhysioInputs:
     def efforts(cls, rides: pd.DataFrame, idx: np.ndarray, max_hr: float | None = None):
         """each day's best power per duration (only durations the ride lasted), and its kind (physio KINDS: 0 easy,
         1 hard workout or race, 2 test - the day's hardest -, 3 maxed: the ride that set it reached your maximum
-        heart rate at its end, EffortHeartRate)."""
+        heart rate at its end, EffortHeartRate). An all-out step stopped early (models.all_out) adds its own length."""
         from ..metrics.effort_hr import EffortHeartRate
         cols = [f"mmp_{s}" for s in cls.EFFORT_S]
         M = rides[cols].to_numpy(float)
@@ -312,7 +312,25 @@ class PhysioInputs:
         day, s = long.index.get_level_values(0).to_numpy(int), long.index.get_level_values(1).to_numpy(float)
         k = np.maximum(kd.stack().reindex(long.index).to_numpy(float), 0).astype(int)
         at = maxed.stack().reindex(long.index).fillna(False).to_numpy(bool)
-        return day, s, long.to_numpy(float), np.where(at, len(KINDS) - 1, k)
+        own = cls.stopped_early(rides, idx, prior)
+        out = [np.r_[a, b] for a, b in zip((day, s, long.to_numpy(float), np.where(at, len(KINDS) - 1, k)), own)]
+        order = np.lexsort((out[1], out[0]))
+        return tuple(a[order] for a in out)
+
+    @classmethod
+    def stopped_early(cls, rides: pd.DataFrame, idx: np.ndarray, prior: np.ndarray) -> tuple:
+        """the all-out steps of a length that isn't one of EFFORT_S (stopped before their end: models.all_out) as
+        tests (day, s, w, kind), where they reached TEST_SHARE of your recent best at that length - read between the
+        EFFORT_S around it on a log scale (`prior`: per ride and EFFORT_S), as a test must."""
+        grid = np.array(cls.EFFORT_S, float)
+        s, w = rides.reindex(columns=["all_out_s", "all_out_w"]).to_numpy(float).T
+        at = np.flatnonzero((s > grid[0]) & (s < cls.TEST_MAX_S) & ~np.isin(s, grid) & (w > 0)
+                            & (rides["power_coverage"].to_numpy(float) > 0.9))
+        hi = np.searchsorted(grid, s[at])
+        x = np.log(s[at] / grid[hi - 1]) / np.log(grid[hi] / grid[hi - 1])
+        recent = prior[at, hi - 1] ** (1 - x) * prior[at, hi] ** x
+        at = at[np.isnan(recent) | (w[at] >= cls.TEST_SHARE * recent)]
+        return np.asarray(idx, int)[at], s[at], w[at], np.full(at.size, 2)
 
     @staticmethod
     def lthr_then(rides: pd.DataFrame, idx: np.ndarray, n_days: int, lthr: float, max_hr: float | None) -> np.ndarray:

@@ -108,9 +108,9 @@ class Scheduler:
         self.away = dict(state.get("away") or {})
         self.offsets = state.offsets()
         self.lags = state.lags()
-        self.kept = self.kept_days(state, today)
         restart = int(((ready or {}).get("slump") or {}).get("restart_days", 0))
         self.restart_until = today + pd.Timedelta(days=restart) if restart > 0 else None
+        self.kept = self.kept_days(state, today)         # (needs restart_until)
         past = daily.loc[:today - pd.Timedelta(days=1)]
         ctl = float(past["ctl"].iloc[-1]) if len(past) else 0.0
         atl = float(past["atl"].iloc[-1]) if len(past) else 0.0
@@ -142,7 +142,7 @@ class Scheduler:
         self.vary(workouts, meta, today, ready, levels)
         self.own_way(workouts)
         self.max_efforts(workouts, meta, today, ready, acts)
-        final, changes = state.accept_or_propose(workouts, today, self.ramp.held if self.ramp else None)
+        final, changes = state.accept_or_propose(workouts, today, self.eased)
         changes += state.propose_respec(today)
         self.refresh_weeks(weeks, final, extras, done, ctl, atl)
         state["proposal"] = {"created": str(today.date()), "changes": changes} if changes else None
@@ -232,12 +232,20 @@ class Scheduler:
 
     def volume_ramp(self, daily: pd.DataFrame, today: pd.Timestamp, dt: pd.DataFrame, ready: dict | None) -> VolumeRamp:
         """VolumeRamp from your recent weeks; through a slump, its restart or a watch (readiness.Slump "hold_days")
-        held at what you rode, and in a slump or its restart the long ride shorter (Slump.RESTART_RIDE_SHARE)"""
+        held at what you rode, and in a slump or its restart the long ride shorter (Slump.RESTART_RIDE_SHARE) - or,
+        when you had been riding too little, building back from a share of your usual (SlumpCause)"""
         slump = (ready or {}).get("slump") or {}
         hold = int(slump.get("hold_days", 0))
         until = today + pd.Timedelta(days=hold) if hold > 0 else None
         share = Slump.RESTART_RIDE_SHARE if hold > 0 and (slump.get("on") or slump.get("lifted")) else 1.0
-        return VolumeRamp(daily, today, dt, float(self.cfg.get("plan_starting_hours") or 0), until, share)
+        start = float(slump.get("start_hours") or self.cfg.get("plan_starting_hours") or 0)   # riding too little
+        return VolumeRamp(daily, today, dt, start, until, share, float(slump.get("floor_hours") or 0))
+
+    def eased(self, d: pd.Timestamp) -> str:
+        """why a lighter session on `d` goes straight in, not as a proposal; "" when it doesn't"""
+        if self.ramp is not None and self.ramp.held(d):
+            return PlanState.HELD_WHY
+        return "lighter: building back gently after a slump" if self.restarting(d) else ""
 
     def plateau_block(self, dt: pd.DataFrame, ready: dict | None) -> tuple | None:
         """after a plateau (readiness.Plateau "plateau"): its recovery week in `dt` (in place) - the season's own if
@@ -448,7 +456,7 @@ class Scheduler:
                 kind = mix[0] if first and mix else (mix[1] if not first and len(mix) > 1 else None)
                 kind = self.kept.get(ds) or (self.chosen or {}).get(ds, kind)   # yours kept, else the model's choice
                 kind = kind if ds in self.kept else self.refocus(d, kind)        # a plateau block: something new
-                if self.restarting(d) and ds not in self.kept:     # a gentle restart: one tempo session a week
+                if self.restarting(d):                             # a gentle restart: one tempo session a week
                     kind = Slump.RESTART_KIND if first and kind else None
                 if monday in race_weeks and kind:                 # a race week: the race + at most one more
                     kind = kind if quality_in.get(monday, 0) < RACE_WEEK_QUALITY else None
@@ -508,10 +516,14 @@ class Scheduler:
     def kept_days(self, state: PlanState, today: pd.Timestamp) -> dict[str, str]:
         """{day: type} of the plan's interval sessions from today on in a format you made easier / harder
         (PlanState "format_offsets"): each keeps its day and type, so harder can't move the format away (the
-        model's choice, the optimizer and the template leave them; a red morning can still make them easy)."""
+        model's choice, the optimizer and the template leave them; a red morning can still make them easy). None
+        through a slump and its restart (`restarting`): easier / harder is about a format, not a wish to ride it
+        then, and a kept over-under had stayed in a recovery week (2026-12-24). Sessions you moved or changed
+        yourself aren't these: they stay."""
         return {k: p["type"] for k, p in state["planned"].items()
                 if "#" not in k and k >= str(today.date()) and p.get("type") in LADDERS
-                and (self.offsets.get(p["type"]) or {}).get(WL.format_in(pd.Timestamp(k), p))}
+                and (self.offsets.get(p["type"]) or {}).get(WL.format_in(pd.Timestamp(k), p))
+                and not self.restarting(pd.Timestamp(k))}
 
     def test_instead(self, d, kind: str | None, row, ahead: dict, day_max: float | None) -> Workout:
         """The session a test takes the place of on a key day: its interval session, else an hour's endurance."""
@@ -703,7 +715,7 @@ class Scheduler:
         if ready["status"] == "green" or not workouts:
             return
         red, why, pending = ready["status"] == "red", "; ".join(ready["reasons"]), None
-        slump = bool((ready.get("slump") or {}).get("on"))
+        slump = Slump.resting(ready)
         for j in range(min(ready.get("easy_days", EASY_DAYS[ready["status"]]), len(workouts))):
             w = workouts[j]
             if w.locked or w.type in ("rest", "race"):

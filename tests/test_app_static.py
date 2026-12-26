@@ -629,7 +629,7 @@ def test_today_shows_your_numbers_with_their_changes():
     assert 'import {Trend} from "../trend.js";' in today and "const SPANS = [7, 14, 30];" in today
     for k in ('"lt1"', '"cp"', '"map"', '"p20"', '"w_prime"'):
         assert k in today.split("const NUMBERS = ", 1)[1].split(";", 1)[0]
-    assert "${this.testLine(d)}\n      ${this.numbers(d)}" in today and "T.index(d) < 0" in today
+    assert "${this.testLine(d)}\n      ${this.slump(d)}\n      ${this.numbers(d)}" in today and "T.index(d) < 0" in today
     numbers = today.split("  numbers(d) {", 1)[1].split("\n  }\n", 1)[0]
     assert "grid-cols-3 lg:grid-cols-5" in numbers and "grid-cols-[repeat(3,auto)]" in numbers     # 5 cells, 3 changes
     css = (STATIC / "app.css").read_text(encoding="utf-8")
@@ -640,7 +640,7 @@ def test_a_tests_verdict_on_its_ride_and_on_today():
     """models.physio.TestGain's verdict: a card on the test ride's page (thresholds with / without it, its best
     powers against the model's) and, on the test day and the day after, a line on Today linking to the ride."""
     today = (JS / "pages" / "today.js").read_text(encoding="utf-8")
-    assert "${this.strip(d)}\n      ${this.testLine(d)}\n      ${this.numbers(d)}" in today
+    assert "${this.strip(d)}\n      ${this.testLine(d)}\n      ${this.slump(d)}\n      ${this.numbers(d)}" in today
     line = today.split("  testLine(d) {", 1)[1].split("\n  }\n", 1)[0]
     assert "S.test_gains" in line and "addDays(d, -1)" in line and "#ride/${encodeURIComponent(g.id)}" in line
     ride = (JS / "pages" / "ride.js").read_text(encoding="utf-8")
@@ -649,6 +649,25 @@ def test_a_tests_verdict_on_its_ride_and_on_today():
     assert "G.why" in card and "Without the test" in card and "The model expected" in card
     server = (STATIC.parent / "server.py").read_text(encoding="utf-8")
     assert 'out["test_gain"] = TestGain.load(' in server and 'out["test_gains"] = [' in server
+
+
+def test_today_asks_why_a_slump():
+    """planning.readiness.SlumpCause on Today: what the plan takes it for, and your answer to change it"""
+    today = (JS / "pages" / "today.js").read_text(encoding="utf-8")
+    card = today.split("  slump(d) {", 1)[1].split("\n  }\n", 1)[0]
+    assert all(k in card for k in ("s.ask", "s.usual_hours", 'b("flat"', 'b("busy"', 'b(""'))
+    assert '{action: "slump_answer", value: b.dataset.v}' in today
+    assert 'a == "slump_answer"' in (STATIC.parent / "server.py").read_text(encoding="utf-8")
+
+
+def test_how_an_all_out_effort_went_is_on_its_ride():
+    """models.effort_verdict's card: before the ramp's own, with the verdict, both readings and the earlier efforts"""
+    ride = (JS / "pages" / "ride.js").read_text(encoding="utf-8")
+    assert ride.index('${a.effort_verdict ? this.effortCard(a) : ""}') < ride.index('${a.ramp ? this.rampCard(a) : ""}')
+    card = ride.split("  effortCard(a) {", 1)[1].split("\n  }\n", 1)[0]
+    assert all(k in card for k in ("V.head", "V.why", "V.expected_w", "V.peak_hr", "V.stopped_early", "V.earlier"))
+    server = (STATIC.parent / "server.py").read_text(encoding="utf-8")
+    assert 'out["effort_verdict"] = effort_verdict(proj, acts, aid, res)' in server
 
 
 def test_today_is_styled_with_utilities_and_has_no_css_of_its_own():
@@ -915,6 +934,18 @@ def test_the_power_curve_colours_ignore_the_theme():
     assert "theme" not in body and "prefers-color-scheme" not in body
     assert "(1 - a) * j / (POWER_S.length - 1)" in body                         # the last duration ends on 1: yellow
     assert re.search(r'HEAT_RAMP = \[.*"#fee838"\]', rider)
+
+
+def test_the_rider_page_offers_every_duration_the_model_sees():
+    """2026-12-22: power over time at each of the model's effort durations, the same list on the page and the server;
+    the y axis fits the ones shown."""
+    from goodpush.models.physio import PhysioInputs
+    from goodpush.models.power_history import PowerHistory
+    rider = (JS / "pages" / "rider.js").read_text(encoding="utf-8")
+    picks = [int(s) for s in re.findall(r"\[(\d+), ", rider.split("const POWER_S = ", 1)[1].split("]];", 1)[0])]
+    assert picks == sorted(PowerHistory.DURATIONS, reverse=True)                # long to short
+    assert PowerHistory.DURATIONS == PhysioInputs.EFFORT_S
+    assert "yExtra" not in rider.split("  chartPower(days) {", 1)[1].split("\n  }\n", 1)[0]
 
 
 def test_the_rider_page_draws_the_power_duration_curve():

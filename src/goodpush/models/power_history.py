@@ -21,7 +21,7 @@ class PowerHistory:
 
     No range: the stored files hold the states' own 5-95 % ranges, not the predictive distribution of an effort at a
     duration, and the plan's forecast has none."""
-    DURATIONS = (60, 300, 1200, 3600)
+    DURATIONS = (5, 15, 30, 60, 180, 300, 600, 1200, 2400, 3600, 5400, 7200)    # PhysioInputs.EFFORT_S
 
     def __init__(self, states: pd.DataFrame, acts: pd.DataFrame, fit: dict | None = None,
                  forecast: pd.DataFrame | None = None, max_hr: float | None = None):

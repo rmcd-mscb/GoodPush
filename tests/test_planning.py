@@ -2819,6 +2819,123 @@ def test_after_a_slump_the_restart_is_gentler_one_hard_session_a_week_a_step_low
     assert any(s.type == "vo2max" for s in model if s.date >= fifth)
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_a_slump_and_its_restart_let_go_of_formats_you_made_harder_but_not_of_your_own_sessions(tmp_path, on):
+    """2026-12-24: over-unders made harder once kept their days through a slump's recovery week and its restart"""
+    from goodpush.planning.readiness import Slump
+    today = pd.Timestamp("2026-10-26")
+    daily = daily_until(today - pd.Timedelta(days=1))
+    calm = {**readiness(daily, today), "status": "green", "reasons": [], "easy_days": 0}
+    until = 21 if on else 14
+    slump = {**calm, **({"status": "amber", "reasons": ["a slump"], "easy_days": Slump.EASY_DAYS} if on else {}),
+             "slump": {"on": on, "lifted": not on, "since": "2026-10-10", "signs": [], "test_hold_days": 0,
+                       "restart_days": until, "hold_days": until}}
+    span = pd.date_range(today, periods=35)
+    tuesdays = [today + pd.Timedelta(days=1 + 7 * k) for k in range(4)]              # each week's first key day
+    out = {}
+    for name, r in (("calm", calm), ("slump", slump)):
+        st = PlanState.load(tmp_path / f"{name}.json")
+        st["last_test"] = st["last_ramp"] = "2026-10-22"                            # no test due
+        mine = WL.intervals(today + pd.Timedelta(days=3), "vo2max", 0)
+        st["manual_plan"] = {str(mine.date.date()): mine.to_dict()}                 # your own, on the Thursday
+        for d in tuesdays:
+            w = WL.intervals(d, "threshold", 1)
+            st["planned"][str(d.date())] = st.setdefault("accepted", {})[str(d.date())] = w.to_dict()
+            st.set_offset("threshold", WL.format_in(d, w.to_dict()), 1)
+        out[name] = {s.date: s for s in Scheduler({"hours_per_week": 8.0}, build_season(build_weeks=6)).plan(
+            st, daily, NO_RIDES, 200, today, r, span)["sessions"]}
+    assert all(out["calm"][d].type == "threshold" for d in tuesdays)                # as ever: each keeps its day
+    for d, s in out["slump"].items():
+        if (d - today).days < until and d != mine.date:
+            assert s.type not in LADDERS or (s.type == Slump.RESTART_KIND
+                                             and (d - today).days >= slump["easy_days"]), (d, s.type)
+    assert out["slump"][tuesdays[3]].type == "threshold"                             # past the restart: kept again
+    assert out["slump"][mine.date].type == "vo2max"                                 # yours: your call
+
+
+def rode_less(today, share=0.4, hrv_drop=0.0) -> pd.DataFrame:
+    """steady riding of ~9 h a week, the last 6 weeks at `share` of it (so the form is fresh); HRV down in the last week"""
+    from goodpush.metrics.load import pmc
+    d = slumped(today, hrv_drop=hrv_drop, sleep=7.5)
+    d.iloc[-42:, d.columns.get_indexer(["hours", "tss"])] *= share
+    p = pmc(d["tss"])
+    for c in ("ctl", "atl", "tsb"):
+        d[c] = p[c]
+    return d
+
+
+def test_a_slump_is_worn_out_or_riding_too_little():
+    from goodpush.planning.readiness import SlumpCause as Cause
+    today = pd.Timestamp("2026-10-26")
+    day = pd.Timedelta(days=1)
+    since = today - 10 * day
+    less, same = rode_less(today), slumped(today, hrv_drop=0.0, sleep=7.5)
+    out = {k: Cause(d).judge(today, today, since, off, near) for k, (d, off, near) in {
+        "less": (less, False, False), "off": (less, True, True), "near": (less, False, True),
+        "loaded": (same, False, False), "new": (less.iloc[-60:], False, False)}.items()}
+    assert {k: v["cause"] for k, v in out.items()} == {"less": Cause.LESS, "off": Cause.WORN, "near": Cause.WORN,
+                                                       "loaded": Cause.WORN, "new": Cause.WORN}
+    assert [k for k, v in out.items() if v["ask"]] == ["near"]                    # could be either: asked
+    v = out["less"]
+    before = 7 * less["hours"].iloc[-119:-42].mean()                           # the slide doesn't lower the usual
+    assert 0.8 * before < v["usual_hours"] <= before * 1.05 and v["recent_hours"] < 0.5 * before
+    assert v["start_hours"] == pytest.approx(Cause.BUILD_SHARE * v["usual_hours"], abs=0.05) and "floor_hours" not in v
+    assert out["off"]["floor_hours"] == pytest.approx(Cause.FLOOR_SHARE * v["usual_hours"], abs=0.05)
+    assert out["new"]["usual_hours"] is None                                     # too little history: the careful one
+    effort = Cause(less, clear_efforts=[today - 3 * day]).judge(today, today, since, False, True)
+    assert effort["cause"] == Cause.LESS and not effort["ask"]                    # an all-out effort all there
+    assert Cause(less, clear_efforts=[today - 30 * day]).judge(today, today, since, False, True)["ask"]    # long ago
+    assert Cause(less, sick=[today - 5 * day]).judge(today, today, since, False, False)["cause"] == Cause.WORN
+
+
+def test_your_answer_decides_why_a_slump(st):
+    from goodpush.planning.readiness import SlumpCause as Cause
+    today = pd.Timestamp("2026-10-26")
+    d = rode_less(today)
+    st.answer_slump("2026-10-20", "flat")
+    st.answer_slump("2026-10-26", "busy")
+    assert st["slump_answers"] == {"2026-10-26": "busy"}                          # the latest counts
+    v = Cause(d, st["slump_answers"]).judge(today, today, today, True, True)
+    assert (v["cause"], v["answer"], v["ask"]) == (Cause.LESS, "busy", False)
+    old = Cause(d, {"2026-09-01": "busy"}).judge(today, today, today, True, True)
+    assert old["cause"] == Cause.WORN and not old["answer"]                       # another slump's
+    assert Cause(d, {"2026-10-26": "flat"}).judge(today, today, today, False, False)["cause"] == Cause.WORN
+    st.answer_slump("2026-10-26", "")
+    assert st["slump_answers"] == {}
+
+
+def test_riding_too_little_builds_the_hours_back_and_worn_out_holds_them_off_the_floor(tmp_path):
+    from goodpush.planning.readiness import Slump, SlumpCause, sustained
+    today = pd.Timestamp("2026-10-26")                                            # a Monday
+    d = rode_less(today - pd.Timedelta(days=1), share=0.25)
+    fit = pd.Series(250 * np.exp(np.log(0.995) / 7 * np.arange(len(d))), d.index)
+    plan = pd.Series(2.0, d.index[-20:])                                          # rode well under it, fitness sliding
+    out = {}
+    for said in ("", "flat"):
+        cause = SlumpCause(d, {str(d.index[-1].date()): said})
+        ready = sustained(d, d.index[-1], {**readiness(d, d.index[-1]), "status": "green", "reasons": [], "easy_days": 0},
+                          slump=Slump(d, fit, plan, cause))
+        assert ready["slump"]["on"]
+        st = PlanState.load(tmp_path / f"{said or 'none'}.json")
+        st["last_test"] = st["last_ramp"] = "2026-10-20"
+        p = Scheduler({"hours_per_week": 12.0, "plan_starting_hours": 8.0}, build_season(build_weeks=6)).plan(
+            st, d, NO_RIDES, 200, today, ready, pd.date_range(today, periods=28))
+        out[said] = ready, p
+    less, worn = out[""], out["flat"]
+    usual = less[0]["slump"]["usual_hours"]
+    assert less[0]["slump"]["cause"] == SlumpCause.LESS and less[0]["status"] == "green"
+    assert any("riding too little" in n for n in less[0]["notes"]) and not Slump.resting(less[0])
+    assert worn[0]["status"] == "amber" and Slump.resting(worn[0])
+    cap = {k: [w["hours_cap"] for w in p["weeks"]] for k, (_, p) in out.items()}
+    assert cap[""][0] == pytest.approx(SlumpCause.BUILD_SHARE * usual * 1.1, abs=0.1) and cap[""][1] > cap[""][0]
+    assert cap["flat"][0] == pytest.approx(SlumpCause.FLOOR_SHARE * usual, abs=0.1) == cap["flat"][1]
+    hard = {k: [s for s in p["sessions"] if s.type in LADDERS and s.date < today + pd.Timedelta(days=7)]
+            for k, (_, p) in out.items()}
+    assert [s.type for s in hard[""]] == [Slump.RESTART_KIND] and not hard["flat"]   # one tempo from the start
+    assert not [s for _, p in out.values() for s in p["sessions"] if s.type in ("test", "ramp")
+                and s.date < today + pd.Timedelta(days=13)]
+
+
 def plateaued(today, per_week=0.0, days=200) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     """calm mornings, CTL flat at 50 for the last 60 days, the model's fitness moving `per_week` % a week, and rides
     whose hard ones were mostly threshold over the last 4 weeks"""
