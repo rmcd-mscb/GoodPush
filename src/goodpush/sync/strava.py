@@ -15,10 +15,13 @@ second-by-second streams, and appends them to data/raw/strava/api/:
 
 Rate limits (default 100 read requests / 15 min, 1000 / day) are respected:
 when hit, the sync waits for the next 15-minute window or stops cleanly and
-resumes where it left off next time.
+resumes where it left off next time. A dropped connection is tried again; if Strava
+stays out of reach, the activities downloaded so far are kept and the next sync goes on
+from there.
 """
 from __future__ import annotations
 
+import http.client
 import http.server
 import json
 import threading
@@ -40,7 +43,7 @@ AUTH_URL = "https://www.strava.com/oauth/authorize"
 SECRET_FILE = "strava.json"  # pragma: allowlist secret (a file name)
 REDIRECT_PORT = 8765
 STREAM_KEYS = ["time", "watts", "heartrate", "cadence", "velocity_smooth", "altitude", "distance"]
-RETRIES = 5                                       # after a dropped connection (waits 1, 2, 4, 8, 16 s)
+RETRIES = 4                                # after a dropped connection (waits 1, 2, 4, 8 s)
 
 # sport_type -> the activity-type names used in the bulk export
 TYPE_MAP = {"VirtualRide": "Virtual Ride", "EBikeRide": "E-Bike Ride", "GravelRide": "Gravel Ride",
@@ -66,13 +69,14 @@ def _request(url, data=None, token=None, method=None):
             try:
                 with urllib.request.urlopen(req, timeout=60, context=TLS) as r:
                     return json.loads(r.read().decode() or "null"), dict(r.headers)
-            except (urllib.error.URLError, ConnectionError) as e:
-                # URLError: dropped before Strava had the whole request, so a POST can go again too; a bare
-                # ConnectionError: dropped while answering, so only a GET can
-                unsent = isinstance(e, urllib.error.URLError)
-                dropped = isinstance(e.reason if unsent else e, ConnectionError)
-                if attempt == RETRIES or not dropped or not (unsent or req.get_method() == "GET"):
-                    raise
+            except urllib.error.HTTPError:         # an answer, not a dropped connection
+                raise
+            except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException) as e:
+                # URLError: Strava never had the whole request, so a POST can go again too. Dropped later, it may
+                # have acted on it (a sign-in code works once), so only a GET can
+                again = req.get_method() == "GET" or isinstance(e, urllib.error.URLError)
+                if not again or attempt == RETRIES:
+                    raise RuntimeError(f"Couldn't reach Strava: {getattr(e, 'reason', e)}") from None
                 time.sleep(2 ** attempt)
     except urllib.error.HTTPError as e:
         if e.code == 429:
@@ -330,7 +334,7 @@ def sync(strava_dir: str | Path, client: Client | None = None, since: str | None
                 _save(rows, table)
     except RateLimited:
         progress("  daily rate limit reached - saved what we have; run sync again tomorrow")
-    finally:                                     # also after an error: the next sync goes on from here
+    finally:                                       # after an error too: the next sync goes on from here
         _save(rows, table)
     return added
 
